@@ -422,7 +422,7 @@ export function formatSeconds(s: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} นาที`;
 }
 
-export const APP_VERSION = '2.4-themes';
+export const APP_VERSION: string = __APP_VERSION__;
 
 const STORAGE_KEY = 'sovereign_settings_v1';
 

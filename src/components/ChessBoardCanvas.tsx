@@ -4,6 +4,21 @@ import { Ease, PIF, ParticleSystem, Pt, Ring, lerp, lerpColor, lerpPt, withAlpha
 import { argbToCss, boardThemeOf, glowColor, pieceAccent } from '../engine/prefs';
 import { Sfx, SfxId } from '../engine/sfx';
 import {
+  FIFTY_MOVE_PLIES,
+  Position,
+  buildPGN,
+  computeHash,
+  countOccurrences,
+  deadPosition as rulesDeadPosition,
+  hasLegalMove,
+  inCheck as rulesInCheck,
+  isAttacked as rulesIsAttacked,
+  isLegalMove,
+  onlyKings,
+  pseudoLegal as rulesPseudoLegal,
+  toFEN,
+} from '../engine/rules';
+import {
   BoardMatchState,
   BotMove,
   BotPosition,
@@ -35,17 +50,6 @@ const PA = 0.8;
 const PB = 0.2;
 const SPIN_MS = 750;
 const INTRO_MS = 2300;
-
-const KNIGHT_STEPS = [
-  [1, 2],
-  [2, 1],
-  [-1, 2],
-  [-2, 1],
-  [1, -2],
-  [2, -1],
-  [-1, -2],
-  [-2, -1],
-] as const;
 
 interface MoveAnim {
   piece: Piece;
@@ -130,6 +134,30 @@ interface UndoSnapshot {
   notationLog: MoveNotationEntry[];
   capturedByWhite: PieceKind[];
   capturedByBlack: PieceKind[];
+  halfmove: number;
+  posKeys: string[];
+  moveCoords: BotMove[];
+}
+
+/** Serializable game state used for "continue where you left off". */
+export interface BoardSave {
+  board: (Piece | null)[][];
+  turnWhite: boolean;
+  castleRights: [boolean, boolean, boolean, boolean];
+  epTarget: [number, number] | null;
+  lastFrom: [number, number] | null;
+  lastTo: [number, number] | null;
+  plies: number;
+  halfmove: number;
+  posKeys: string[];
+  moveCoords: BotMove[];
+  moveLog: MoveRec[];
+  notationLog: MoveNotationEntry[];
+  capturedByWhite: PieceKind[];
+  capturedByBlack: PieceKind[];
+  flipped: boolean;
+  fideRules: boolean;
+  undoStack: UndoSnapshot[];
 }
 
 export interface ChessBoardHandle {
@@ -149,6 +177,10 @@ export interface ChessBoardHandle {
   isGameOver: () => boolean;
   turnIsWhite: () => boolean;
   getFideRules: () => boolean;
+  agreeDraw: () => void;
+  getSaveState: () => BoardSave | null;
+  getPgn: (res: GameResult | null, whiteName?: string, blackName?: string) => string;
+  getFen: () => string;
 }
 
 export interface ChessBoardProps {
@@ -174,6 +206,8 @@ export interface ChessBoardProps {
   onPromotionNeeded: (white: boolean) => void;
   onPromotionClosed: () => void;
   onMatchState?: (state: BoardMatchState) => void;
+  /** when set, the board restores this saved game instead of starting a fresh one */
+  initialSave?: BoardSave | null;
 }
 
 // Persistent across games just like companion object { private var bottomBlack = true }
@@ -207,6 +241,9 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     capturedByWhite: [] as PieceKind[],
     capturedByBlack: [] as PieceKind[],
     undoStack: [] as UndoSnapshot[],
+    halfmove: 0,
+    posKeys: [] as string[],
+    moveCoords: [] as BotMove[],
     pendingSanBase: '' as string,
     pendingSanCapture: false,
     pendingSanThinkMs: 0,
@@ -347,6 +384,12 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
       materialDiff: computeMaterialDiff(s.board),
       history: [...s.notationLog],
       canUndo: canUndoNow,
+      canOfferDraw:
+        !s.gameOver &&
+        !s.botThinking &&
+        s.promoPending === null &&
+        s.plies >= 2 &&
+        (!propsRef.current.botMode || s.turnWhite === propsRef.current.playerWhite),
       gameOver: s.gameOver,
     });
   };
@@ -421,164 +464,39 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
 
   const pieceTilt = () => lerp(1, PERS_TILT, stRef.current.tiltMix);
 
-  const pathClear = (fr: number, fc: number, tr: number, tc: number): boolean => {
-    const b = stRef.current.board;
-    const sr = Math.sign(tr - fr);
-    const sc = Math.sign(tc - fc);
-    let r = fr + sr;
-    let c = fc + sc;
-    while (r !== tr || c !== tc) {
-      if (b[r][c] !== null) return false;
-      r += sr;
-      c += sc;
-    }
-    return true;
-  };
-
-  const pseudoLegal = (p: Piece, fr: number, fc: number, tr: number, tc: number): boolean => {
-    const b = stRef.current.board;
-    const dr = tr - fr;
-    const dc = tc - fc;
-    if (dr === 0 && dc === 0) return false;
-    const target = b[tr][tc];
-    if (target !== null && target.white === p.white) return false;
-    const adr = Math.abs(dr);
-    const adc = Math.abs(dc);
-    switch (p.kind) {
-      case 'P': {
-        const dir = p.white ? -1 : 1;
-        if (dc === 0 && target === null && dr === dir) return true;
-        if (dc === 0 && target === null && dr === 2 * dir && fr === (p.white ? 6 : 1)) {
-          return b[fr + dir][fc] === null;
-        }
-        return adc === 1 && dr === dir && target !== null;
-      }
-      case 'N':
-        return (adr === 2 && adc === 1) || (adr === 1 && adc === 2);
-      case 'K':
-        return Math.max(adr, adc) === 1;
-      case 'B':
-        return adr === adc && pathClear(fr, fc, tr, tc);
-      case 'R':
-        return (dr === 0 || dc === 0) && pathClear(fr, fc, tr, tc);
-      case 'Q':
-        return (adr === adc || dr === 0 || dc === 0) && pathClear(fr, fc, tr, tc);
-      default:
-        return false;
-    }
-  };
-
-  const isAttacked = (r: number, c: number, byWhite: boolean): boolean => {
-    const b = stRef.current.board;
-    const pr = byWhite ? r + 1 : r - 1;
-    if (pr >= 0 && pr <= 7) {
-      for (const dc of [-1, 1]) {
-        const pc = c + dc;
-        if (pc >= 0 && pc <= 7) {
-          const q = b[pr][pc];
-          if (q !== null && q.white === byWhite && q.kind === 'P') return true;
-        }
-      }
-    }
-    for (const d of KNIGHT_STEPS) {
-      const rr = r + d[0];
-      const cc = c + d[1];
-      if (rr >= 0 && rr <= 7 && cc >= 0 && cc <= 7) {
-        const q = b[rr][cc];
-        if (q !== null && q.white === byWhite && q.kind === 'N') return true;
-      }
-    }
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        if (dr === 0 && dc === 0) continue;
-        let rr = r + dr;
-        let cc = c + dc;
-        let first = true;
-        while (rr >= 0 && rr <= 7 && cc >= 0 && cc <= 7) {
-          const q = b[rr][cc];
-          if (q !== null) {
-            if (q.white === byWhite) {
-              const diag = dr !== 0 && dc !== 0;
-              if (
-                q.kind === 'Q' ||
-                (diag && q.kind === 'B') ||
-                (!diag && q.kind === 'R') ||
-                (first && q.kind === 'K')
-              ) {
-                return true;
-              }
-            }
-            break;
-          }
-          first = false;
-          rr += dr;
-          cc += dc;
-        }
-      }
-    }
-    return false;
-  };
-
-  const inCheck = (white: boolean): boolean => {
-    const b = stRef.current.board;
-    for (let r = 0; r <= 7; r++) {
-      for (let c = 0; c <= 7; c++) {
-        const p = b[r][c];
-        if (p !== null && p.kind === 'K' && p.white === white) {
-          return isAttacked(r, c, !white);
-        }
-      }
-    }
-    return false;
-  };
-
-  const fidePseudo = (p: Piece, fr: number, fc: number, tr: number, tc: number): boolean => {
-    if (pseudoLegal(p, fr, fc, tr, tc)) return true;
+  // Rule helpers delegate to the shared, unit-tested engine (src/engine/rules.ts).
+  const curPos = (whiteToMove?: boolean): Position => {
     const s = stRef.current;
-    const b = s.board;
-    const dr = tr - fr;
-    const dc = tc - fc;
-    if (p.kind === 'P') {
-      const ep = s.epTarget;
-      if (!ep) return false;
-      const dir = p.white ? -1 : 1;
-      if (tr !== ep[0] || tc !== ep[1] || dr !== dir || Math.abs(dc) !== 1) return false;
-      const victim = b[fr][tc];
-      return b[tr][tc] === null && victim !== null && victim.kind === 'P' && victim.white !== p.white;
-    }
-    if (p.kind === 'K' && dr === 0 && Math.abs(dc) === 2) {
-      const home = p.white ? 7 : 0;
-      if (fr !== home || fc !== 4) return false;
-      const base = p.white ? 0 : 2;
-      const kingSide = dc > 0;
-      if (!s.castleRights[kingSide ? base : base + 1]) return false;
-      const rook = b[home][kingSide ? 7 : 0];
-      if (rook === null || rook.kind !== 'R' || rook.white !== p.white) return false;
-      const between = kingSide ? [5, 6] : [1, 2, 3];
-      for (const c of between) if (b[home][c] !== null) return false;
-      const passing = kingSide ? [4, 5, 6] : [4, 3, 2];
-      for (const c of passing) if (isAttacked(home, c, !p.white)) return false;
-      return true;
-    }
-    return false;
+    return {
+      squares: s.board,
+      whiteToMove: whiteToMove ?? s.turnWhite,
+      fide: s.fideRules,
+      castle: s.castleRights,
+      epRow: s.epTarget ? s.epTarget[0] : -1,
+      epCol: s.epTarget ? s.epTarget[1] : -1,
+      halfmove: s.halfmove,
+      h1: 0,
+      h2: 0,
+    };
   };
+
+  const posKeyNow = (): string => {
+    const [h1, h2] = computeHash(curPos());
+    return `${h1}_${h2}`;
+  };
+
+  const pseudoLegal = (p: Piece, fr: number, fc: number, tr: number, tc: number): boolean =>
+    rulesPseudoLegal(stRef.current.board, p, fr, fc, tr, tc);
+
+  const isAttacked = (r: number, c: number, byWhite: boolean): boolean =>
+    rulesIsAttacked(stRef.current.board, r, c, byWhite);
+
+  const inCheck = (white: boolean): boolean => rulesInCheck(stRef.current.board, white);
 
   const legal = (p: Piece, fr: number, fc: number, tr: number, tc: number): boolean => {
     const s = stRef.current;
-    if (!s.fideRules) return pseudoLegal(p, fr, fc, tr, tc);
-    if (!fidePseudo(p, fr, fc, tr, tc)) return false;
-    const b = s.board;
-    const captured = b[tr][tc];
-    const enPassant = p.kind === 'P' && fc !== tc && captured === null;
-    const victim = enPassant ? b[fr][tc] : null;
-    if (enPassant) b[fr][tc] = null;
-    b[tr][tc] = p;
-    b[fr][fc] = null;
-    const leavesCheck = inCheck(p.white);
-    b[fr][fc] = p;
-    b[tr][tc] = captured;
-    if (enPassant) b[fr][tc] = victim;
-    return !leavesCheck;
+    if (!s.fideRules) return rulesPseudoLegal(s.board, p, fr, fc, tr, tc);
+    return isLegalMove(curPos(p.white), fr, fc, tr, tc);
   };
 
   const applyFideSideEffects = (
@@ -628,63 +546,18 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     return { epVictim, castleRook };
   };
 
-  const hasAnyMove = (white: boolean): boolean => {
-    const b = stRef.current.board;
-    for (let r = 0; r <= 7; r++) {
-      for (let c = 0; c <= 7; c++) {
-        const p = b[r][c];
-        if (!p || p.white !== white) continue;
-        for (let tr = 0; tr <= 7; tr++) {
-          for (let tc = 0; tc <= 7; tc++) {
-            if (legal(p, r, c, tr, tc)) return true;
-          }
-        }
-      }
-    }
-    return false;
-  };
+  const hasAnyMove = (white: boolean): boolean => hasLegalMove(curPos(white));
 
-  const insufficientMaterial = (): boolean => {
-    const b = stRef.current.board;
-    let whites = 0;
-    let blacks = 0;
-    for (let r = 0; r <= 7; r++) {
-      for (let c = 0; c <= 7; c++) {
-        const p = b[r][c];
-        if (!p) continue;
-        if (p.white) whites++;
-        else blacks++;
-      }
-    }
-    return whites === 1 && blacks === 1;
-  };
+  const insufficientMaterial = (): boolean => onlyKings(stRef.current.board);
 
-  const deadPosition = (): boolean => {
-    const b = stRef.current.board;
-    let knights = 0;
-    let bishops = 0;
-    let other = 0;
-    const parity = new Set<number>();
-    for (let r = 0; r <= 7; r++) {
-      for (let c = 0; c <= 7; c++) {
-        const p = b[r][c];
-        if (!p) continue;
-        if (p.kind === 'K') {
-          // ok
-        } else if (p.kind === 'N') {
-          knights++;
-        } else if (p.kind === 'B') {
-          bishops++;
-          parity.add((r + c) % 2);
-        } else {
-          other++;
-        }
-      }
-    }
-    if (other > 0) return false;
-    if (knights === 0 && bishops <= 1) return true;
-    if (knights === 1 && bishops === 0) return true;
-    return knights === 0 && parity.size === 1;
+  const deadPosition = (): boolean => rulesDeadPosition(stRef.current.board);
+
+  /** Draw by threefold repetition or the 50-move rule, checked after every completed move. */
+  const drawByCounting = (): EndKind | null => {
+    const s = stRef.current;
+    if (countOccurrences(s.posKeys, s.posKeys[s.posKeys.length - 1]) >= 3) return EndKind.REPETITION;
+    if (s.halfmove >= FIFTY_MOVE_PLIES) return EndKind.FIFTY_MOVE;
+    return null;
   };
 
   const turnMsg = (): string => {
@@ -942,6 +815,7 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
       finishGame(new GameResult(EndKind.KING_CAPTURED, captured.white), skinFxOn() ? 2300 : 1000);
     } else {
       propsRef.current.onStatus(turnMsg());
+      s.posKeys.push(posKeyNow());
       if (s.fideRules) {
         isCheckNow = inCheck(s.turnWhite);
         if (deadPosition()) {
@@ -997,6 +871,12 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
           } else {
             finishGame(new GameResult(EndKind.NO_MOVES, s.turnWhite), 500);
           }
+        } else {
+          const dk = drawByCounting();
+          if (dk !== null) {
+            ended = true;
+            finishGame(new GameResult(dk, null), 500);
+          }
         }
       } else if (insufficientMaterial()) {
         ended = true;
@@ -1004,6 +884,12 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
       } else if (!hasAnyMove(s.turnWhite)) {
         ended = true;
         finishGame(new GameResult(EndKind.NO_MOVES, s.turnWhite), 500);
+      } else {
+        const dk = drawByCounting();
+        if (dk !== null) {
+          ended = true;
+          finishGame(new GameResult(dk, null), 500);
+        }
       }
     }
 
@@ -1040,6 +926,9 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
       notationLog: [...s.notationLog],
       capturedByWhite: [...s.capturedByWhite],
       capturedByBlack: [...s.capturedByBlack],
+      halfmove: s.halfmove,
+      posKeys: [...s.posKeys],
+      moveCoords: s.moveCoords.map((m) => ({ ...m })),
     });
     if (s.undoStack.length > 60) s.undoStack.shift();
 
@@ -1092,6 +981,8 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     }
 
     const isCapture = actualCaptured !== null;
+    s.halfmove = p.kind === 'P' || isCapture ? 0 : s.halfmove + 1;
+    s.moveCoords.push({ fromRow: fr, fromCol: fc, toRow: r, toCol: c, promotion: direct ? choice : 'Q' });
     s.moveLog.push({
       white: p.white,
       thinkMs,
@@ -1151,6 +1042,8 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     const old = s.board[pos[0]][pos[1]];
     const k: PieceKind = kind === 'R' || kind === 'B' || kind === 'N' ? kind : 'Q';
     closePromotion();
+    const lastCoord = s.moveCoords[s.moveCoords.length - 1];
+    if (lastCoord) lastCoord.promotion = k;
     if (old) {
       s.board[pos[0]][pos[1]] = { white: old.white, kind: k };
       s.pendingSanBase = `${s.pendingSanBase}=${k}`;
@@ -1202,6 +1095,9 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     s.notationLog = [...snap.notationLog];
     s.capturedByWhite = [...snap.capturedByWhite];
     s.capturedByBlack = [...snap.capturedByBlack];
+    s.halfmove = snap.halfmove;
+    s.posKeys = [...snap.posKeys];
+    s.moveCoords = snap.moveCoords.map((m) => ({ ...m }));
     s.selected = null;
     s.drag = null;
     s.move = null;
@@ -1246,6 +1142,9 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     s.lastThinkNow = 0;
     s.castleRights = [true, true, true, true];
     s.epTarget = null;
+    s.halfmove = 0;
+    s.moveCoords = [];
+    s.posKeys = [posKeyNow()];
     s.remainingMs = s.moveLimitMs;
     s.lastTimerNow = 0;
     s.lastTickSec = -1;
@@ -1280,6 +1179,71 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     s.chaseSideKey = null;
     s.introLanded.fill(false);
     s.introStart = performance.now();
+    propsRef.current.onStatus(turnMsg());
+    emitMatchState();
+  };
+
+  const buildSave = (): BoardSave | null => {
+    const s = stRef.current;
+    if (s.gameOver || s.promoPending !== null || s.plies === 0) return null;
+    return {
+      board: cloneBoard(s.board),
+      turnWhite: s.turnWhite,
+      castleRights: [...s.castleRights] as [boolean, boolean, boolean, boolean],
+      epTarget: s.epTarget ? [s.epTarget[0], s.epTarget[1]] : null,
+      lastFrom: s.lastFrom ? [s.lastFrom[0], s.lastFrom[1]] : null,
+      lastTo: s.lastTo ? [s.lastTo[0], s.lastTo[1]] : null,
+      plies: s.plies,
+      halfmove: s.halfmove,
+      posKeys: [...s.posKeys],
+      moveCoords: s.moveCoords.map((m) => ({ ...m })),
+      moveLog: s.moveLog.map((m) => ({ ...m })),
+      notationLog: s.notationLog.map((m) => ({ ...m })),
+      capturedByWhite: [...s.capturedByWhite],
+      capturedByBlack: [...s.capturedByBlack],
+      flipped: s.flipped,
+      fideRules: s.fideRules,
+      // keep only the last few undo steps so the save stays small
+      undoStack: s.undoStack.slice(-4).map((u) => ({
+        ...u,
+        board: cloneBoard(u.board),
+        castleRights: [...u.castleRights] as [boolean, boolean, boolean, boolean],
+        epTarget: u.epTarget ? [u.epTarget[0], u.epTarget[1]] : null,
+        lastFrom: u.lastFrom ? [u.lastFrom[0], u.lastFrom[1]] : null,
+        lastTo: u.lastTo ? [u.lastTo[0], u.lastTo[1]] : null,
+        moveLog: u.moveLog.map((m) => ({ ...m })),
+        notationLog: u.notationLog.map((m) => ({ ...m })),
+        capturedByWhite: [...u.capturedByWhite],
+        capturedByBlack: [...u.capturedByBlack],
+        posKeys: [...u.posKeys],
+        moveCoords: u.moveCoords.map((m) => ({ ...m })),
+      })),
+    };
+  };
+
+  const restoreSave = (sv: BoardSave) => {
+    const s = stRef.current;
+    s.board = cloneBoard(sv.board);
+    s.turnWhite = sv.turnWhite;
+    s.castleRights = [...sv.castleRights] as [boolean, boolean, boolean, boolean];
+    s.epTarget = sv.epTarget ? [sv.epTarget[0], sv.epTarget[1]] : null;
+    s.lastFrom = sv.lastFrom ? [sv.lastFrom[0], sv.lastFrom[1]] : null;
+    s.lastTo = sv.lastTo ? [sv.lastTo[0], sv.lastTo[1]] : null;
+    s.plies = sv.plies;
+    s.halfmove = sv.halfmove;
+    s.posKeys = [...sv.posKeys];
+    s.moveCoords = sv.moveCoords.map((m) => ({ ...m }));
+    s.moveLog = sv.moveLog.map((m) => ({ ...m }));
+    s.notationLog = sv.notationLog.map((m) => ({ ...m }));
+    s.capturedByWhite = [...sv.capturedByWhite];
+    s.capturedByBlack = [...sv.capturedByBlack];
+    s.undoStack = sv.undoStack.map((u) => ({ ...u, board: cloneBoard(u.board) }));
+    s.fideRules = sv.fideRules;
+    s.flipped = sv.flipped;
+    if (!propsRef.current.botMode) sharedBottomBlack = sv.flipped;
+    s.remainingMs = s.moveLimitMs;
+    s.botReadySent = false;
+    s.thinkAcc = 0;
     propsRef.current.onStatus(turnMsg());
     emitMatchState();
   };
@@ -1342,6 +1306,8 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
         castle: [...s.castleRights] as [boolean, boolean, boolean, boolean],
         epRow: s.epTarget ? s.epTarget[0] : -1,
         epCol: s.epTarget ? s.epTarget[1] : -1,
+        halfmove: s.halfmove,
+        history: [...s.posKeys],
       };
     },
     applyBotMove(botMove: BotMove): boolean {
@@ -1369,11 +1335,34 @@ export const ChessBoardCanvas = forwardRef<ChessBoardHandle, ChessBoardProps>(fu
     isGameOver: () => stRef.current.gameOver,
     turnIsWhite: () => stRef.current.turnWhite,
     getFideRules: () => stRef.current.fideRules,
+    agreeDraw() {
+      const s = stRef.current;
+      if (s.gameOver || s.promoPending !== null) return;
+      finishGame(new GameResult(EndKind.AGREED, null), 300);
+    },
+    getSaveState: buildSave,
+    getPgn(res: GameResult | null, whiteName = 'White', blackName = 'Black') {
+      const s = stRef.current;
+      const result = !res ? '*' : res.isDraw ? '1/2-1/2' : res.loserWhite === true ? '0-1' : '1-0';
+      return buildPGN({
+        moves: s.moveCoords,
+        result,
+        fide: s.fideRules,
+        white: whiteName,
+        black: blackName,
+        termination: res ? res.kind : undefined,
+      });
+    },
+    getFen() {
+      const s = stRef.current;
+      return toFEN(curPos(), Math.floor(s.plies / 2) + 1);
+    },
   }));
 
   useEffect(() => {
     PieceBitmaps.preload();
     newGame();
+    if (propsRef.current.initialSave) restoreSave(propsRef.current.initialSave);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

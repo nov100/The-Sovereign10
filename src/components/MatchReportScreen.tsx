@@ -182,12 +182,14 @@ export function MatchReportScreen({
   past,
   onBack,
   onSwap,
+  onCopyPgn,
 }: {
   accent: number;
   rec: GameRecord;
   past: GameRecord[];
   onBack: () => void;
   onSwap: () => void;
+  onCopyPgn?: () => void;
 }) {
   const res = resultOfRecord(rec);
   const loser = res.loserWhite;
@@ -302,6 +304,12 @@ export function MatchReportScreen({
             เวลาคิดเป็นสัญญาณประกอบเท่านั้น คิดนานไม่ได้แปลว่าเก่งกว่า และคิดเร็วไม่ได้แปลว่าแย่กว่า
             การเทียบกับเกมก่อนหน้าใช้ข้อมูลที่เก็บไว้ในเครื่องนี้เท่านั้น
           </p>
+
+          {rec.pgn && onCopyPgn && (
+            <div className="mt-3">
+              <NeonButton label="คัดลอกบันทึกเกม (PGN)" accent={accent} onClick={onCopyPgn} className="!h-[46px] !text-[15px]" />
+            </div>
+          )}
 
           {rec.local && (
             <div className="mt-1.5">

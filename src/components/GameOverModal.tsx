@@ -11,12 +11,14 @@ export function GameOverModal({
   onAgain,
   onMenu,
   onReport,
+  onCopyPgn,
 }: {
   accent: number;
   result: GameResult;
   onAgain: () => void;
   onMenu: () => void;
   onReport?: () => void;
+  onCopyPgn?: () => void;
 }) {
   const [toppled, setToppled] = useState(false);
   const loser = result.loserWhite;
@@ -85,6 +87,9 @@ export function GameOverModal({
           <NeonButton label="เล่นอีกครั้ง (สลับสี)" accent={accent} primary onClick={onAgain} />
           {onReport && (
             <NeonButton label="ดูรายงานหลังเกม" accent={accent} onClick={onReport} className="!h-[46px]" />
+          )}
+          {onCopyPgn && (
+            <NeonButton label="คัดลอกบันทึกเกม (PGN)" accent={accent} onClick={onCopyPgn} className="!h-[46px]" />
           )}
           <NeonButton label="กลับเมนูหลัก" accent={accent} onClick={onMenu} className="!h-[46px]" />
         </div>

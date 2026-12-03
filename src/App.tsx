@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   Flag,
+  Handshake,
   History,
   Layers,
   Palette,
@@ -29,6 +30,7 @@ import { PieceBitmaps } from './engine/art';
 import { BotEngine } from './engine/bot';
 import { withAlpha } from './engine/fx';
 import { GameHistory } from './engine/history';
+import { GameSave, SavedGame } from './engine/save';
 import { BOARD_THEMES, Prefs, SettingsState, accentOf, argbToCss } from './engine/prefs';
 import { Sfx, SfxId } from './engine/sfx';
 import {
@@ -53,6 +55,7 @@ const INITIAL_MATCH_STATE: BoardMatchState = {
   materialDiff: 0,
   history: [],
   canUndo: false,
+  canOfferDraw: false,
   gameOver: false,
 };
 
@@ -97,7 +100,11 @@ export default function App() {
   const [gameOverResult, setGameOverResult] = useState<GameResult | null>(null);
   const [lastRecord, setLastRecord] = useState<GameRecord | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
-  const [confirmMode, setConfirmMode] = useState<'LEAVE' | 'RESIGN' | null>(null);
+  const [confirmMode, setConfirmMode] = useState<'LEAVE' | 'RESIGN' | 'DRAW' | null>(null);
+  const [savedGame, setSavedGame] = useState<SavedGame | null>(() => GameSave.read());
+  const [resumeSave, setResumeSave] = useState<SavedGame | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
 
   const boardRef = useRef<ChessBoardHandle | null>(null);
@@ -184,7 +191,80 @@ export default function App() {
     setElapsedMs(0);
   }, []);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const copyText = useCallback(
+    async (text: string, okMsg: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg);
+        return;
+      } catch {
+        /* fall back to a hidden textarea below */
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast(ok ? okMsg : 'คัดลอกไม่สำเร็จ');
+      } catch {
+        showToast('คัดลอกไม่สำเร็จ');
+      }
+    },
+    [showToast]
+  );
+
+  const seatNames = useCallback((): [string, string] => {
+    if (!botMode) return ['Player 1', 'Player 2'];
+    const bot = `Sovereign Bot (${botLevel})`;
+    return botPlayerWhite ? [bot, 'Player'] : ['Player', bot];
+  }, [botMode, botPlayerWhite, botLevel]);
+
+  const persistGame = useCallback(() => {
+    const b = boardRef.current;
+    if (!b || b.isGameOver()) return;
+    const bs = b.getSaveState();
+    if (!bs) return;
+    GameSave.write({
+      v: 1,
+      savedAt: Date.now(),
+      botMode,
+      playerWhite: botPlayerWhite,
+      level: botLevel,
+      elapsedMs: elapsedRef.current,
+      board: bs,
+    });
+  }, [botMode, botPlayerWhite, botLevel]);
+
+  const discardSave = useCallback(() => {
+    GameSave.clear();
+    setSavedGame(null);
+  }, []);
+
+  // keep the "continue" slot up to date after every move, and when the app goes to the background
+  useEffect(() => {
+    if (screen === 'GAME' && !matchState.gameOver && matchState.plies > 0) persistGame();
+  }, [matchState, screen, persistGame]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden && screen === 'GAME') persistGame();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [screen, persistGame]);
+
   const goMenu = useCallback(() => {
+    if (screen === 'GAME') persistGame();
     cancelBotWork();
     setSetupOpen(false);
     setAppearanceOpen(false);
@@ -194,12 +274,14 @@ export default function App() {
     setConfirmMode(null);
     setMobileLogOpen(false);
     refreshHistory();
+    setSavedGame(GameSave.read());
     setScreen('MENU');
-  }, [cancelBotWork, refreshHistory]);
+  }, [screen, persistGame, cancelBotWork, refreshHistory]);
 
   const startGame = useCallback(
-    (isBot: boolean, playerWhite: boolean, level: BotLevel) => {
+    (isBot: boolean, playerWhite: boolean, level: BotLevel, save: SavedGame | null = null) => {
       cancelBotWork();
+      setResumeSave(save);
       setBotMode(isBot);
       setBotPlayerWhite(playerWhite);
       setBotLevel(level);
@@ -215,6 +297,10 @@ export default function App() {
       setMobileLogOpen(false);
       setMatchState(INITIAL_MATCH_STATE);
       resetElapsed();
+      if (save) {
+        elapsedRef.current = save.elapsedMs;
+        setElapsedMs(save.elapsedMs);
+      }
       setGameKey((k) => k + 1);
       setScreen('GAME');
     },
@@ -235,22 +321,25 @@ export default function App() {
       setPromoWhite(null);
       setStatusText('■  จบเกม');
       Sfx.play(res.isDraw ? SfxId.DRAW : SfxId.LOSE);
+      discardSave();
       const b = boardRef.current;
       if (b) {
+        const [wn, bn] = seatNames();
         const rec = GameHistory.record(
           b.getMoveLog(),
           res,
           b.getFideRules(),
           !botMode,
           botPlayerWhite,
-          elapsedRef.current
+          elapsedRef.current,
+          b.getPgn(res, wn, bn)
         );
         setLastRecord(rec);
         refreshHistory();
       }
       setGameOverResult(res);
     },
-    [botMode, botPlayerWhite, cancelBotWork, refreshHistory]
+    [botMode, botPlayerWhite, cancelBotWork, refreshHistory, discardSave, seatNames]
   );
 
   const beginBotTurn = useCallback(() => {
@@ -281,11 +370,11 @@ export default function App() {
     };
 
     try {
-      const w = new Worker(new URL('./engine/bot.worker.ts', import.meta.url), { type: 'module' });
+      // one worker per game: it keeps its transposition table between moves
+      const w =
+        workerRef.current ?? new Worker(new URL('./engine/bot.worker.ts', import.meta.url), { type: 'module' });
       workerRef.current = w;
       w.onmessage = (e: MessageEvent<{ id: number; move: BotMove | null }>) => {
-        w.terminate();
-        if (workerRef.current === w) workerRef.current = null;
         if (token !== botGenRef.current) return;
         finishBotMove(e.data.move);
       };
@@ -293,12 +382,12 @@ export default function App() {
         w.terminate();
         if (workerRef.current === w) workerRef.current = null;
         if (token !== botGenRef.current) return;
-        const fallback = BotEngine.chooseMove(snapshot, botLevel, !botPlayerWhite, 900);
+        const fallback = BotEngine.chooseMove(snapshot, botLevel, !botPlayerWhite, 600);
         finishBotMove(fallback);
       };
       w.postMessage({ id: token, position: snapshot, level: botLevel, botWhite: !botPlayerWhite });
     } catch {
-      const choice = BotEngine.chooseMove(snapshot, botLevel, !botPlayerWhite, 900);
+      const choice = BotEngine.chooseMove(snapshot, botLevel, !botPlayerWhite, 600);
       finishBotMove(choice);
     }
   }, [botMode, botPlayerWhite, botLevel]);
@@ -313,7 +402,7 @@ export default function App() {
   const blackAdv = matchState.materialDiff < 0 ? -matchState.materialDiff : 0;
 
   return (
-    <div className="relative w-screen h-[100dvh] bg-[#020303] overflow-hidden select-none">
+    <div className="relative w-screen h-[100dvh] bg-[#020303] overflow-hidden select-none pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
       {backdropRunning && <BackdropCanvas accent={accent} running={backdropRunning} />}
 
       {screen === 'SPLASH' && (
@@ -330,6 +419,16 @@ export default function App() {
           accent={accent}
           settings={settings}
           historyCount={historyRecords.length}
+          resumeLabel={
+            savedGame
+              ? `${savedGame.botMode ? `เล่นกับบอท (${BOT_LEVEL_THAI[savedGame.level]})` : 'เล่น 2 คน'} • ตาที่ ${savedGame.board.plies}`
+              : null
+          }
+          onResume={() => {
+            if (!savedGame) return;
+            if (savedGame.board.fideRules !== Prefs.get().fideRules) Prefs.update({ fideRules: savedGame.board.fideRules });
+            startGame(savedGame.botMode, savedGame.playerWhite, savedGame.level, savedGame);
+          }}
           onLocal={() => startGame(false, true, BotLevel.MEDIUM)}
           onBot={() => setSetupOpen(true)}
           onSettings={() => setScreen('SETTINGS')}
@@ -349,7 +448,8 @@ export default function App() {
           onStart={(lv, sd) => {
             setSetupLevel(lv);
             setSetupSide(sd);
-            const lvl = lv === 0 ? BotLevel.EASY : lv === 2 ? BotLevel.HARD : BotLevel.MEDIUM;
+            const lvl =
+              lv === 0 ? BotLevel.EASY : lv === 3 ? BotLevel.EXPERT : lv === 2 ? BotLevel.HARD : BotLevel.MEDIUM;
             const pWhite = sd === 1 ? false : sd === 2 ? Math.random() < 0.5 : true;
             startGame(true, pWhite, lvl);
           }}
@@ -380,6 +480,7 @@ export default function App() {
             setMenuReportRecord(swapped);
             refreshHistory();
           }}
+          onCopyPgn={() => copyText(menuReportRecord.pgn ?? '', 'คัดลอก PGN แล้ว')}
         />
       )}
 
@@ -509,6 +610,7 @@ export default function App() {
                 onPromotionNeeded={(white) => setPromoWhite(white)}
                 onPromotionClosed={() => setPromoWhite(null)}
                 onMatchState={setMatchState}
+                initialSave={resumeSave?.board ?? null}
               />
             </div>
 
@@ -529,7 +631,7 @@ export default function App() {
 
             {/* Control Action Dock */}
             <div className="w-full max-w-[780px] mx-auto px-2 pt-1 flex flex-col gap-1.5">
-              <div className={`grid gap-1.5 ${botMode ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-3 sm:grid-cols-6'}`}>
+              <div className={`grid gap-1.5 ${botMode ? 'grid-cols-2 sm:grid-cols-6' : 'grid-cols-3 sm:grid-cols-7'}`}>
                 <button
                   type="button"
                   onClick={() => {
@@ -607,6 +709,7 @@ export default function App() {
                   onClick={() => {
                     Sfx.play(SfxId.CLICK);
                     if (botMode) cancelBotWork();
+                    discardSave();
                     setPromoWhite(null);
                     setGameOverResult(null);
                     boardRef.current?.newGame();
@@ -620,6 +723,27 @@ export default function App() {
                 >
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" style={{ color: accentCss }} />
                   <span>เกมใหม่</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!matchState.canOfferDraw}
+                  onClick={() => {
+                    Sfx.play(SfxId.CLICK);
+                    setConfirmMode('DRAW');
+                  }}
+                  style={{
+                    background: 'linear-gradient(180deg, #20292B 0%, #0A0E0F 100%)',
+                    borderColor: matchState.canOfferDraw ? accentCss : 'rgba(255,255,255,0.14)',
+                  }}
+                  className={`hidden sm:flex h-[42px] rounded-[10px] border text-[12px] font-bold px-2 transition-all items-center justify-center gap-1.5 whitespace-nowrap ${
+                    matchState.canOfferDraw
+                      ? 'text-white hover:brightness-110 active:scale-95 cursor-pointer'
+                      : 'text-[#616D70] opacity-55 cursor-not-allowed'
+                  }`}
+                >
+                  <Handshake className="w-3.5 h-3.5 shrink-0" />
+                  <span>เสนอเสมอ</span>
                 </button>
 
                 <button
@@ -641,7 +765,7 @@ export default function App() {
               </div>
 
               {/* Mobile-only 2nd row for Undo / New Game / Resign */}
-              <div className="grid grid-cols-3 gap-1.5 sm:hidden">
+              <div className="grid grid-cols-4 gap-1.5 sm:hidden">
                 <button
                   type="button"
                   disabled={!matchState.canUndo}
@@ -667,6 +791,7 @@ export default function App() {
                   onClick={() => {
                     Sfx.play(SfxId.CLICK);
                     if (botMode) cancelBotWork();
+                    discardSave();
                     setPromoWhite(null);
                     setGameOverResult(null);
                     boardRef.current?.newGame();
@@ -680,6 +805,27 @@ export default function App() {
                 >
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" style={{ color: accentCss }} />
                   <span>เกมใหม่</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!matchState.canOfferDraw}
+                  onClick={() => {
+                    Sfx.play(SfxId.CLICK);
+                    setConfirmMode('DRAW');
+                  }}
+                  style={{
+                    background: 'linear-gradient(180deg, #20292B 0%, #0A0E0F 100%)',
+                    borderColor: matchState.canOfferDraw ? accentCss : 'rgba(255,255,255,0.14)',
+                  }}
+                  className={`h-[42px] rounded-[10px] border text-[12px] font-bold px-1 transition-all items-center justify-center gap-1 whitespace-nowrap ${
+                    matchState.canOfferDraw
+                      ? 'text-white active:scale-95 cursor-pointer'
+                      : 'text-[#616D70] opacity-55 cursor-not-allowed'
+                  }`}
+                >
+                  <Handshake className="w-3.5 h-3.5 shrink-0" />
+                  <span>เสนอเสมอ</span>
                 </button>
 
                 <button
@@ -715,6 +861,15 @@ export default function App() {
             elapsedMs={elapsedMs}
             mobileOpen={mobileLogOpen}
             onCloseMobile={() => setMobileLogOpen(false)}
+            onCopyPgn={() => {
+              const [wn, bn] = seatNames();
+              const pgn = boardRef.current?.getPgn(null, wn, bn);
+              if (pgn) copyText(pgn, 'คัดลอก PGN แล้ว');
+            }}
+            onCopyFen={() => {
+              const fen = boardRef.current?.getFen();
+              if (fen) copyText(fen, 'คัดลอก FEN แล้ว');
+            }}
           />
         </div>
       )}
@@ -735,7 +890,7 @@ export default function App() {
         <ConfirmDialog
           accent={accent}
           title="กลับสู่เมนูหลัก?"
-          message="เกมที่กำลังเล่นอยู่จะไม่ถูกบันทึก"
+          message={'เกมนี้จะถูกบันทึกไว้ เล่นต่อได้จากปุ่ม “เล่นต่อเกมที่ค้างไว้” ในเมนูหลัก'}
           confirmLabel="กลับเมนู"
           cancelLabel="เล่นต่อ"
           onConfirm={goMenu}
@@ -760,6 +915,33 @@ export default function App() {
         />
       )}
 
+      {screen === 'GAME' && confirmMode === 'DRAW' && (
+        <ConfirmDialog
+          accent={accent}
+          title={botMode ? 'เสนอเสมอกับบอท?' : 'เสนอเสมอ?'}
+          message={
+            botMode
+              ? 'บอทจะประเมินกระดานแล้วตัดสินใจว่ารับข้อเสนอหรือไม่'
+              : 'ให้อีกฝ่ายตัดสินใจ ถ้ายอมรับเกมจะจบด้วยการเสมอ'
+          }
+          confirmLabel={botMode ? 'เสนอเลย' : 'อีกฝ่ายยอมรับ'}
+          cancelLabel={botMode ? 'ยกเลิก' : 'ปฏิเสธ'}
+          onConfirm={() => {
+            setConfirmMode(null);
+            const b = boardRef.current;
+            if (!b) return;
+            if (!botMode) {
+              b.agreeDraw();
+              return;
+            }
+            const snap = b.botPositionSnapshot();
+            if (snap && BotEngine.acceptsDraw(snap, !botPlayerWhite)) b.agreeDraw();
+            else showToast('บอทปฏิเสธข้อเสนอเสมอ');
+          }}
+          onCancel={() => setConfirmMode(null)}
+        />
+      )}
+
       {/* Game Over Modal */}
       {screen === 'GAME' && gameOverResult && (
         <GameOverModal
@@ -767,6 +949,7 @@ export default function App() {
           result={gameOverResult}
           onAgain={() => {
             if (botMode) cancelBotWork();
+            discardSave();
             setGameOverResult(null);
             setReportOpen(false);
             boardRef.current?.newGame();
@@ -774,6 +957,7 @@ export default function App() {
           }}
           onMenu={goMenu}
           onReport={lastRecord ? () => setReportOpen(true) : undefined}
+          onCopyPgn={lastRecord?.pgn ? () => copyText(lastRecord.pgn as string, 'คัดลอก PGN แล้ว') : undefined}
         />
       )}
 
@@ -803,7 +987,14 @@ export default function App() {
             const swapped = GameHistory.swapSeats(lastRecord);
             setLastRecord(swapped);
           }}
+          onCopyPgn={() => copyText(lastRecord.pgn ?? '', 'คัดลอก PGN แล้ว')}
         />
+      )}
+
+      {toast && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] z-[60] pointer-events-none px-4 py-2 rounded-full text-[13px] font-bold text-white bg-[#0B1012]/95 border border-white/25 shadow-xl">
+          {toast}
+        </div>
       )}
     </div>
   );

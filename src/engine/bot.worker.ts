@@ -10,6 +10,6 @@ interface BotRequest {
 
 self.onmessage = (e: MessageEvent<BotRequest>) => {
   const { id, position, level, botWhite } = e.data;
-  const move = BotEngine.chooseMove(position, level, botWhite, 900);
+  const move = BotEngine.chooseMove(position, level, botWhite);
   self.postMessage({ id, move });
 };

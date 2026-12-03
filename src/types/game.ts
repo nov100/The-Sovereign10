@@ -13,6 +13,8 @@ export enum EndKind {
   AGREED = 'AGREED',
   CHECKMATE = 'CHECKMATE',
   DEAD_POSITION = 'DEAD_POSITION',
+  REPETITION = 'REPETITION',
+  FIFTY_MOVE = 'FIFTY_MOVE',
 }
 
 export class GameResult {
@@ -26,7 +28,9 @@ export class GameResult {
       this.kind === EndKind.NO_MOVES ||
       this.kind === EndKind.INSUFFICIENT ||
       this.kind === EndKind.AGREED ||
-      this.kind === EndKind.DEAD_POSITION
+      this.kind === EndKind.DEAD_POSITION ||
+      this.kind === EndKind.REPETITION ||
+      this.kind === EndKind.FIFTY_MOVE
     );
   }
 
@@ -39,12 +43,14 @@ export enum BotLevel {
   EASY = 'EASY',
   MEDIUM = 'MEDIUM',
   HARD = 'HARD',
+  EXPERT = 'EXPERT',
 }
 
 export const BOT_LEVEL_THAI: Record<BotLevel, string> = {
   [BotLevel.EASY]: 'ง่าย',
   [BotLevel.MEDIUM]: 'กลาง',
   [BotLevel.HARD]: 'ยาก',
+  [BotLevel.EXPERT]: 'เซียน',
 };
 
 export interface BotMove {
@@ -62,6 +68,10 @@ export interface BotPosition {
   castle: [boolean, boolean, boolean, boolean];
   epRow: number;
   epCol: number;
+  /** plies since the last capture or pawn move (for the 50-move rule) */
+  halfmove?: number;
+  /** position keys seen so far in the game (for repetition detection) */
+  history?: string[];
 }
 
 export interface MoveRec {
@@ -81,6 +91,8 @@ export interface GameRecord {
   side: number; // 1 = white, 0 = black, -1 = null
   p1White: boolean;
   moves: MoveRec[];
+  /** PGN text of the game (added in v2.5) */
+  pgn?: string;
 }
 
 export type ScreenName = 'SPLASH' | 'MENU' | 'GAME' | 'SETTINGS' | 'ABOUT';
@@ -105,5 +117,6 @@ export interface BoardMatchState {
   materialDiff: number;
   history: MoveNotationEntry[];
   canUndo: boolean;
+  canOfferDraw: boolean;
   gameOver: boolean;
 }

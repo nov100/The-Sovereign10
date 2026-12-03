@@ -6,8 +6,9 @@ import { NeonButton } from './MainMenu';
 
 const LEVELS = [
   { name: 'ง่าย', desc: 'เดินสุ่ม ชอบกินหมากเมื่อมีโอกาส', bars: 1 },
-  { name: 'กลาง', desc: 'คิดล่วงหน้า 2 ตา เล่นสู้ได้พอดี', bars: 2 },
-  { name: 'ยาก', desc: 'คิดล่วงหน้า 3–4 ตา ใช้เวลาคิดนานกว่า', bars: 3 },
+  { name: 'กลาง', desc: 'คิดล่วงหน้า 2 ตา เลือกตาที่ดีใกล้เคียงกันแบบสุ่ม', bars: 2 },
+  { name: 'ยาก', desc: 'คิดลึก 3–6 ตา มีตำราเปิดเกม ใช้เวลาคิดนานกว่า', bars: 3 },
+  { name: 'เซียน', desc: 'คิดลึกสุด 4–12 ตา ปรับตามความเร็วเครื่อง ใช้เวลานานสุด', bars: 4 },
 ];
 
 export function BotSetupModal({
@@ -23,7 +24,7 @@ export function BotSetupModal({
   onStart: (level: number, side: number) => void;
   onCancel: () => void;
 }) {
-  const [level, setLevel] = useState(Math.max(0, Math.min(2, initialLevel)));
+  const [level, setLevel] = useState(Math.max(0, Math.min(3, initialLevel)));
   const [side, setSide] = useState(Math.max(0, Math.min(2, initialSide)));
 
   return (
@@ -84,7 +85,7 @@ export function BotSetupModal({
                   <div className="text-[12px] text-[#98A4A6] mt-0.5">{lv.desc}</div>
                 </div>
                 <div className="flex items-end gap-[3px] shrink-0">
-                  {[0, 1, 2].map((b) => {
+                  {[0, 1, 2, 3].map((b) => {
                     const filled = b < lv.bars;
                     return (
                       <div

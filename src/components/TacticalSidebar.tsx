@@ -28,6 +28,8 @@ interface TacticalSidebarProps {
   elapsedMs: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  onCopyPgn?: () => void;
+  onCopyFen?: () => void;
 }
 
 function formatClockHMS(ms: number): string {
@@ -298,6 +300,8 @@ export function TacticalSidebar({
   elapsedMs,
   mobileOpen,
   onCloseMobile,
+  onCopyPgn,
+  onCopyFen,
 }: TacticalSidebarProps) {
   const accentCss = argbToCss(accent);
   const topIsWhite = match.flipped;
@@ -359,9 +363,29 @@ export function TacticalSidebar({
           <span className="text-[12px] font-bold tracking-[0.06em]" style={{ color: accentCss }}>
             บันทึกการเดินหมาก
           </span>
-          <span className="text-[11px] font-mono-num text-[#8E999B]">
-            {match.plies} ตา
-          </span>
+          <div className="flex items-center gap-1.5">
+            {onCopyPgn && match.plies > 0 && (
+              <button
+                type="button"
+                onClick={onCopyPgn}
+                className="text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer active:scale-95"
+                style={{ color: accentCss, borderColor: argbToCss(withAlpha(accent, 120)) }}
+              >
+                PGN
+              </button>
+            )}
+            {onCopyFen && (
+              <button
+                type="button"
+                onClick={onCopyFen}
+                className="text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer active:scale-95"
+                style={{ color: accentCss, borderColor: argbToCss(withAlpha(accent, 120)) }}
+              >
+                FEN
+              </button>
+            )}
+            <span className="text-[11px] font-mono-num text-[#8E999B]">{match.plies} ตา</span>
+          </div>
         </div>
         <MoveLogTable history={match.history} accent={accent} />
       </div>

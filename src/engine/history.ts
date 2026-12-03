@@ -49,7 +49,8 @@ export const GameHistory = {
     fide: boolean,
     local: boolean,
     humanWhite: boolean,
-    durationMs: number
+    durationMs: number,
+    pgn?: string
   ): GameRecord {
     const p1White = local ? this.getP1WhiteNext() : humanWhite;
     const rec: GameRecord = {
@@ -61,6 +62,7 @@ export const GameHistory = {
       side: res.side === true ? 1 : res.side === false ? 0 : -1,
       p1White,
       moves: [...moves],
+      pgn,
     };
     if (moves.length >= MIN_MOVES_TO_SAVE) {
       const list = this.load();
@@ -225,6 +227,16 @@ export function reasonOf(res: GameResult): [string, string] {
       return [
         'ทั้งสองฝ่ายตกลงเสมอ',
         'อ้างอิงกติกาหมากรุกสากล FIDE ข้อ 5.2.3: ผู้เล่นทั้งสองฝ่ายตกลงเสมอระหว่างเกม เกมจบทันที',
+      ];
+    case EndKind.REPETITION:
+      return [
+        'ตำแหน่งหมากซ้ำกัน 3 ครั้ง',
+        'อ้างอิงกติกา FIDE ข้อ 9.2: เมื่อตำแหน่งเดิม (ฝ่ายเดินเดิม สิทธิ์เข้าป้อม/en passant เหมือนเดิม) เกิดขึ้นครบ 3 ครั้ง เกมจึงเสมอ',
+      ];
+    case EndKind.FIFTY_MOVE:
+      return [
+        'เดิน 50 ตาโดยไม่มีการกินหรือเดินเบี้ย',
+        'อ้างอิงกติกา FIDE ข้อ 9.3: ผ่านไป 50 ตาของแต่ละฝ่าย (100 ตาเดี่ยว) โดยไม่มีการเดินเบี้ยหรือกินหมาก เกมจึงเสมอ',
       ];
   }
 }

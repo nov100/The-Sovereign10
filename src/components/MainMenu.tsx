@@ -14,6 +14,9 @@ interface MainMenuProps {
   onSettings: () => void;
   onAbout: () => void;
   onOpenHistory: () => void;
+  /** short description of a saved game, e.g. "เล่นกับบอท • ตาที่ 24"; null when none */
+  resumeLabel?: string | null;
+  onResume?: () => void;
 }
 
 export function NeonButton({
@@ -72,6 +75,8 @@ export function MainMenu({
   onSettings,
   onAbout,
   onOpenHistory,
+  resumeLabel,
+  onResume,
 }: MainMenuProps) {
   const accentCss = argbToCss(accent);
   const glowCss = argbToCss(withAlpha(accent, 210));
@@ -127,6 +132,12 @@ export function MainMenu({
           }}
         >
           <div className="flex flex-col gap-2.5">
+            {resumeLabel && onResume && (
+              <div className="flex flex-col gap-1">
+                <NeonButton label="เล่นต่อเกมที่ค้างไว้" accent={accent} primary onClick={onResume} />
+                <p className="text-[11.5px] text-[#9AA6A9] text-center">{resumeLabel}</p>
+              </div>
+            )}
             <NeonButton
               label="เล่น 2 คนในเครื่องเดียว"
               icon={<Users className="w-[18px] h-[18px]" />}
